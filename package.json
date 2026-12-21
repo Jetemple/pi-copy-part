@@ -1,0 +1,26 @@
+{
+  "name": "pi-copy-part",
+  "version": "0.1.0",
+  "description": "Pi extension: copy one quote or code block from the last response instead of the whole thing",
+  "type": "module",
+  "license": "MIT",
+  "author": "Jack Temple",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Jetemple/pi-copy-part.git"
+  },
+  "homepage": "https://github.com/Jetemple/pi-copy-part#readme",
+  "bugs": "https://github.com/Jetemple/pi-copy-part/issues",
+  "keywords": ["pi-package", "pi-extension", "clipboard", "copy"],
+  "pi": {
+    "extensions": ["./index.ts"]
+  },
+  "files": ["index.ts", "parts.ts", "picker.ts"],
+  "scripts": {
+    "test": "node --test test/parts.test.ts test/picker.test.ts"
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": "*",
+    "@earendil-works/pi-tui": "*"
+  }
+}
