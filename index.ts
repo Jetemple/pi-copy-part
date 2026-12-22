@@ -1,17 +1,3 @@
-/**
- * A "Copy response" picker for Pi.
- *
- * /cp lists the full response, then each blockquote and fenced code block in
- * the last assistant message. Enter copies the selected row, w writes it to a
- * file, esc cancels.
- *
- * /copy can open the same picker, but only after you opt in from the picker's
- * last row. Pi handles its built-in /copy before extensions see the input, so
- * opting in replaces Pi's input editor with a subclass that catches a submitted
- * "/copy" first. If another extension has already replaced the editor, this one
- * leaves it alone and /copy stays Pi's. Pi's own copy shortcut is not touched.
- */
-
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -21,30 +7,30 @@ import {
   type ExtensionAPI,
   type ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
-import { matchesKey, truncateToWidth } from "@earendil-works/pi-tui";
+import { matchesKey, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import {
   copyFromLast,
   interceptCopy,
   readTakeOver,
-  writeTakeOver,
   writeChoice,
+  writeTakeOver,
+  type CopyDeps,
   type Picked,
+  type Row,
   type TakeOver,
 } from "./parts.ts";
 import { createPicker } from "./picker.ts";
 
-type EditorFactory = NonNullable<Parameters<ExtensionContext["ui"]["setEditorComponent"]>[0]>;
-
 const EDITOR_TAKEN =
-  "Another extension has replaced Pi's input editor, so /copy stays Pi's built-in. /cp still opens the picker.";
+  "Another extension has replaced Pi's input editor, so /copy is left to that editor. /cp still opens the picker.";
 
 // Looked up on each use: Pi can change the agent dir after modules load.
 const settingsPath = () => join(getAgentDir(), "copy-part.json");
 
-/** Pi's editor, except a submitted "/copy" goes to `openPicker` first. */
-export class CopyEditor extends CustomEditor {
-  /** Returns true if it took the command; false leaves "/copy" to Pi. */
-  openPicker: () => boolean = () => false;
+// Pi handles its built-in /copy in the editor's submit handler, before any
+// extension command runs. This editor sees the submit first.
+class CopyEditor extends CustomEditor {
+  openPicker: () => boolean = () => false; // false leaves "/copy" to Pi
   private wrapping = false;
 
   handleInput(data: string): void {
@@ -68,105 +54,105 @@ export class CopyEditor extends CustomEditor {
   }
 }
 
-function errorText(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
-
 export default function (pi: ExtensionAPI) {
   // The editor factory this extension installed, if any.
-  let installedFactory: EditorFactory | undefined;
+  let installed: ReturnType<ExtensionContext["ui"]["getEditorComponent"]>;
 
-  /** True when an editor from another extension is in place. */
   function editorTaken(ctx: ExtensionContext): boolean {
     const current = ctx.ui.getEditorComponent();
-    return current !== undefined && current !== installedFactory;
+    return current !== undefined && current !== installed;
   }
 
-  /** Whether /copy opens the picker in this session. */
   function takeOverState(ctx: ExtensionContext): TakeOver {
     if (!readTakeOver(settingsPath()) || ctx.ui.getEditorComponent() === undefined) return "off";
     return editorTaken(ctx) ? "displaced" : "on";
   }
 
-  /** Put the /copy-catching editor in place. Returns false if another extension's editor is there. */
+  /** Returns false if another extension's editor is in place. */
   function installEditor(ctx: ExtensionContext): boolean {
     if (editorTaken(ctx)) return false;
-    if (ctx.ui.getEditorComponent() !== undefined) return true; // ours, already in place
+    if (ctx.ui.getEditorComponent() !== undefined) return true;
 
-    installedFactory = (tui, theme, keybindings) => {
+    installed = (tui, theme, keybindings) => {
       // embedWorkingStatus matches how Pi builds its default editor.
       const editor = new CopyEditor(tui, theme, keybindings, { embedWorkingStatus: true });
       editor.openPicker = () => {
         // Read each time: another Pi session may have turned the takeover off.
         if (!readTakeOver(settingsPath())) return false;
-        void runPicker(ctx, false);
+        void runPicker(ctx, "copy");
         return true;
       };
       return editor;
     };
-    ctx.ui.setEditorComponent(installedFactory);
+    ctx.ui.setEditorComponent(installed);
     return true;
   }
 
-  /** Give Pi its own editor back, if the one in place is ours. */
   function removeEditor(ctx: ExtensionContext): void {
-    if (installedFactory && ctx.ui.getEditorComponent() === installedFactory) ctx.ui.setEditorComponent(undefined);
-    installedFactory = undefined;
+    if (installed && ctx.ui.getEditorComponent() === installed) ctx.ui.setEditorComponent(undefined);
+    installed = undefined;
   }
 
-  /** Turn the /copy takeover on or off, save the choice, and say what happened. */
   function setTakeOver(ctx: ExtensionContext, value: boolean): void {
     if (value && editorTaken(ctx)) {
       ctx.ui.notify(EDITOR_TAKEN, "warning");
       return;
     }
-    // Save first: if that fails it throws, and the editor stays as it was.
+    // Save first: if that throws, the editor stays as it was.
     writeTakeOver(settingsPath(), value);
-    if (value) installEditor(ctx);
-    else removeEditor(ctx);
+    if (value) {
+      installEditor(ctx);
+      ctx.ui.notify("/copy now opens this picker. Undo from the last row.", "info");
+      return;
+    }
+    const theirs = editorTaken(ctx);
+    removeEditor(ctx);
     ctx.ui.notify(
-      value ? "/copy now opens this picker. Undo from the last row." : "/copy is Pi's built-in again. /cp still opens this picker.",
+      theirs
+        ? "Turned off. /copy is still up to the other extension's editor. /cp opens this picker."
+        : "/copy is Pi's built-in again. /cp still opens this picker.",
       "info",
     );
   }
 
-  async function runPicker(ctx: ExtensionContext, forcePicker: boolean): Promise<void> {
+  function pickRow(ctx: ExtensionContext, rows: Row[]): Promise<Picked | undefined> {
+    return ctx.ui.custom<Picked | undefined>(
+      (tui, theme, keybindings, done) =>
+        createPicker(
+          rows,
+          {
+            theme,
+            keybindings,
+            isWriteKey: (data) => matchesKey(data, "w"),
+            width: visibleWidth,
+            fit: truncateToWidth,
+            requestRender: () => tui.requestRender(),
+          },
+          done,
+        ),
+      // Lets terminals that show program status mark Pi as waiting on you.
+      { blocked: { kind: "question", message: "Copy response" } },
+    );
+  }
+
+  async function runPicker(ctx: ExtensionContext, command: "cp" | "copy"): Promise<void> {
+    const deps: CopyDeps = {
+      pick: (rows) => pickRow(ctx, rows),
+      copy: copyToClipboard,
+      write: (choice) => writeChoice(choice, tmpdir()),
+      getTakeOver: () => takeOverState(ctx),
+      setTakeOver: (value) => setTakeOver(ctx, value),
+      notify: (message, level) => ctx.ui.notify(message, level),
+    };
     try {
-      await copyFromLast(
-        ctx.sessionManager.getBranch(),
-        {
-          pick: (choices) =>
-            ctx.ui.custom<Picked | undefined>(
-              (tui, theme, keybindings, done) =>
-                createPicker(
-                  choices,
-                  {
-                    theme,
-                    keybindings,
-                    isKey: (data, key) => matchesKey(data, key as Parameters<typeof matchesKey>[1]),
-                    fit: truncateToWidth,
-                    requestRender: () => tui.requestRender(),
-                  },
-                  done,
-                ),
-              // Lets terminals that show program status mark Pi as waiting on you.
-              { blocked: { kind: "question", message: "Copy response" } },
-            ),
-          copy: copyToClipboard,
-          write: (choice) => writeChoice(choice, tmpdir()),
-          getTakeOver: () => takeOverState(ctx),
-          setTakeOver: (value) => setTakeOver(ctx, value),
-          notify: (message, level) => ctx.ui.notify(message, level),
-        },
-        forcePicker,
-      );
+      await copyFromLast(ctx.sessionManager.getBranch(), deps, command);
     } catch (error) {
-      ctx.ui.notify(errorText(error), "error");
+      ctx.ui.notify(error instanceof Error ? error.message : String(error), "error");
     }
   }
 
   pi.on("session_start", (_event, ctx) => {
-    if (ctx.mode !== "tui") return; // editors and pickers only exist in the terminal UI
+    if (ctx.mode !== "tui") return;
     if (!readTakeOver(settingsPath())) return;
     if (!installEditor(ctx)) ctx.ui.notify(EDITOR_TAKEN, "warning");
   });
@@ -178,7 +164,7 @@ export default function (pi: ExtensionAPI) {
         if (ctx.hasUI) ctx.ui.notify("/cp needs Pi's interactive terminal UI.", "warning");
         return;
       }
-      await runPicker(ctx, true);
+      await runPicker(ctx, "cp");
     },
   });
 }
