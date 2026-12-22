@@ -1,6 +1,6 @@
 {
   "name": "pi-copy-part",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Pi extension: copy one quote or code block from the last response instead of the whole thing",
   "type": "module",
   "license": "MIT",
